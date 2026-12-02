@@ -2,6 +2,8 @@ namespace CodexAgentPlatform.Application;
 
 public static class ToolAccess
 {
+    public const string ListWorkspaces = "workspace.list";
+    public const string InspectWorkspaces = "workspace.inspect";
     public const string DeleteWorkspaces = "workspace.delete";
     public const string CreateProjects = "projects.create";
     public const string ProjectResources = "resources";
@@ -13,7 +15,8 @@ public static class ToolAccess
     {
         ["memory"] = "Memory", [ProjectResources] = "Project resources", [GlobalResources] = "Global resources",
         [CreateResources] = "Create resources", [CreateGitHubRepositories] = "Create GitHub repositories",
-        ["workspace"] = "Workspace and terminal", [DeleteWorkspaces] = "Delete managed workspaces",
+        ["workspace"] = "Workspace and terminal", [ListWorkspaces] = "List managed workspaces",
+        [InspectWorkspaces] = "Inspect workspace file metadata", [DeleteWorkspaces] = "Delete managed workspaces",
         ["git"] = "Git", ["ssh"] = "SSH", ["delegate"] = "Delegation", [CreateProjects] = "Create projects"
     }.AsReadOnly();
 

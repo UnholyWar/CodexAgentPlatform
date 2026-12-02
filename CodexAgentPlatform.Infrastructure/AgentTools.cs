@@ -29,8 +29,12 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         new("conversation_request_finish", "memory", "On the owner's explicit request, ask for confirmation to finish this conversation or an authorized conversation by ID. Keeps its history and cancels outstanding work.", [], ["id"]),
         new("conversation_search", "memory", "Find past messages by keyword. Set scope to all to search your older authorized conversations. Filter dates with when, or from and until.", ["query"], ["scope", "when", "from", "until"]),
         new("task_begin", "", "Open or resume a durable work item. Set mode to new for a separate request, or resume for prior work.", ["title", "description"], ["mode"]),
+        new("workspace_list", ToolAccess.ListWorkspaces,
+            "List existing managed workspaces, including unlinked workspaces and workspaces in accessible projects. Returns workspaceId, project and work IDs, and whether the workspace is in use. Pass nextOffset as offset to continue.", [], ["offset"]),
+        new("workspace_inspect", ToolAccess.InspectWorkspaces,
+            "Supply workspaceId to check whether a managed workspace is empty using filesystem metadata. Returns user and platform file counts. Alternatively supply approvalId to read the status of a deletion requested by this agent in this conversation.", [], ["workspaceId", "approvalId"]),
         new("workspace_request_delete", ToolAccess.DeleteWorkspaces,
-            "On the owner's explicit request, ask for manual approval to permanently delete the local files of one of your finished work items in the current project. Supply its work item ID. Chat and work history are retained.", ["workId"], []),
+            "On the owner's explicit request, ask for manual approval to delete an empty, idle managed workspace by workspaceId. For the legacy cleanup of a finished work item in the current project, supply workId instead. Chat and work history are retained. Pass the returned approval ID to workspace_inspect to check the outcome.", [], ["workspaceId", "workId"]),
         new("task_get_current", "", "Read structured context about the current work.", [], []),
         new("task_progress", "", "Record one verified step and the next step. Set event to CodeModified, TestExecuted or ResearchCompleted when appropriate.", ["step"], ["next", "event", "branch", "commit"]),
         new("task_finish", "", "Set work status to completed, paused, waiting, failed, or cancelled.", ["status", "step"], ["next"]),
@@ -153,8 +157,18 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         if (!ToolAccess.AllowsProject(agent, project)) throw new UnauthorizedAccessException("Access to this project is not permitted.");
         switch (name)
         {
+            case "workspace_list":
+                return await WorkspaceInventory.ListAsync(db, paths, agent, OutputOffset(args), ct);
+            case "workspace_inspect":
+                var workspaceId = args.String("workspaceId");
+                var approvalId = args.String("approvalId");
+                if ((workspaceId is null) == (approvalId is null))
+                    throw new ArgumentException("Supply exactly one of workspaceId and approvalId.");
+                return approvalId is not null
+                    ? await WorkspaceDeletion.ReadResultAsync(db, run, agent, approvalId, ct)
+                    : await WorkspaceInventory.InspectAsync(db, paths, agent, workspaceId!, ct);
             case "workspace_request_delete":
-                return await WorkspaceDeletion.RequestAsync(db, paths, run, args.String("workId")!, ct);
+                return await WorkspaceDeletion.RequestAsync(db, paths, run, agent, args.String("workId"), args.String("workspaceId"), ct);
             case "project_create":
                 var created = await ProjectStore.CreateAsync(db, args.String("name")!, run, ct);
                 return new { created.Id, created.Name };
