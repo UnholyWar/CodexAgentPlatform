@@ -67,7 +67,7 @@ internal static class WorkspaceInventory
                 .Select(x => x.ConversationId).Distinct().ToArray();
             var uploads = await (from photo in db.MessagePhotos.AsNoTracking()
                                  join message in db.Messages on photo.MessageId equals message.Id
-                                 where conversations.Contains(message.ConversationId)
+                                 where Enumerable.Contains(conversations, message.ConversationId)
                                  select new { photo.Id, photo.Name, photo.ContentType }).ToListAsync(ct);
             foreach (var photo in uploads)
                 stagedPhotos.Add(Path.Combine(photoRoot, photo.Id, ChatPhotos.StagedName(photo.Name, photo.ContentType)));
@@ -108,7 +108,7 @@ internal static class WorkspaceInventory
             }
         }
         var active = ChatStore.Active.Append(WorkStatus.Paused).ToArray();
-        var activeSessions = await db.Runs.Where(r => r.Workspace == workspace.WorkspaceId && active.Contains(r.Status))
+        var activeSessions = await db.Runs.Where(r => r.Workspace == workspace.WorkspaceId && Enumerable.Contains(active, r.Status))
             .OrderBy(r => r.Id).Select(r => r.Id).ToArrayAsync(ct);
         return new(workspace, userFiles, platformFiles, userBytes, platformBytes, activeSessions, files.ToArray());
     }
@@ -141,11 +141,11 @@ internal static class WorkspaceInventory
         var outstanding = db.Approvals.Where(a => a.Kind != WorkspaceDeletion.Kind &&
             (a.Status == "Executing" || ((a.Status == "Pending" || a.Status == "Approved") && a.ExpiresAtUtc > now)));
         var workLinks = await work.Select(w => new Link(w.Workspace, w.ProjectId, w.Id, w.ConversationId,
-            !finished.Contains(w.Status) || outstanding.Any(a => a.ConversationId == w.ConversationId))).ToListAsync(ct);
+            !Enumerable.Contains(finished, w.Status) || outstanding.Any(a => a.ConversationId == w.ConversationId))).ToListAsync(ct);
         var runLinks = await runs.Select(r => new
         {
             Workspace = r.Workspace!, r.ProjectId, r.WorkId, r.ConversationId,
-            InUse = busyRuns.Contains(r.Status) || outstanding.Any(a => a.ConversationId == r.ConversationId)
+            InUse = Enumerable.Contains(busyRuns, r.Status) || outstanding.Any(a => a.ConversationId == r.ConversationId)
         }).Distinct().ToListAsync(ct);
         workLinks.AddRange(runLinks.Select(r => new Link(r.Workspace, r.ProjectId, r.WorkId, r.ConversationId, r.InUse)));
         if (paths is not null)

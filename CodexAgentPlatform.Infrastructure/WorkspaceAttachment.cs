@@ -25,7 +25,7 @@ internal sealed record WorkspaceAttachment(string ResourceId, string WorkspaceId
             throw new InvalidOperationException("The registered workspace directory does not exist.");
         PlatformPaths.CheckLinks(directory);
         var active = ChatStore.Active.Append(WorkStatus.Paused).ToArray();
-        if (await db.Runs.AnyAsync(r => r.Id != run.Id && r.Workspace == workspaceId && active.Contains(r.Status), ct))
+        if (await db.Runs.AnyAsync(r => r.Id != run.Id && r.Workspace == workspaceId && Enumerable.Contains(active, r.Status), ct))
             throw new InvalidOperationException("The workspace is already in use.");
 
         return (workspaceId!, directory);
