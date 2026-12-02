@@ -32,7 +32,7 @@
         <small class="muted">Expires at @Item.ExpiresAtUtc.ToString("HH:mm") UTC</small>
         <div class="actions">
             <button type="button" class="primary" disabled="@(busy || saved)" aria-describedby="@scopeId"
-                    @onclick="() => DecideAsync(true)">@(ApprovalDisplay.IsProduction(Item.Scope) ? "Approve production operation" : "Approve")</button>
+                    @onclick="() => DecideAsync(true)">@(Item.Kind == "DeleteWorkspace" ? "Permanently delete files" : ApprovalDisplay.IsProduction(Item.Scope) ? "Approve production operation" : "Approve")</button>
             <button type="button" class="button" disabled="@(busy || saved)" aria-describedby="@scopeId"
                     @onclick="() => DecideAsync(false)">Decline</button>
         </div>
@@ -62,6 +62,7 @@
         Operations.GitHubRepositoryApproval => "Create GitHub repository",
         Operations.SshCommandApproval => "Run SSH command",
         "FinishConversation" => "Finish conversation",
+        "DeleteWorkspace" => "Delete workspace files",
         "GitPush" => "Push to Git repository",
         "SshRelease" => "Docker Swarm operation",
         "SshChange" => "Restart Docker over SSH",

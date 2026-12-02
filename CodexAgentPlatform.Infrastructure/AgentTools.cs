@@ -29,6 +29,8 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         new("conversation_request_finish", "memory", "On the owner's explicit request, ask for confirmation to finish this conversation or an authorized conversation by ID. Keeps its history and cancels outstanding work.", [], ["id"]),
         new("conversation_search", "memory", "Find past messages by keyword. Set scope to all to search your older authorized conversations. Filter dates with when, or from and until.", ["query"], ["scope", "when", "from", "until"]),
         new("task_begin", "", "Open or resume a durable work item. Set mode to new for a separate request, or resume for prior work.", ["title", "description"], ["mode"]),
+        new("workspace_request_delete", ToolAccess.DeleteWorkspaces,
+            "On the owner's explicit request, ask for manual approval to permanently delete the local files of one of your finished work items in the current project. Supply its work item ID. Chat and work history are retained.", ["workId"], []),
         new("task_get_current", "", "Read structured context about the current work.", [], []),
         new("task_progress", "", "Record one verified step and the next step. Set event to CodeModified, TestExecuted or ResearchCompleted when appropriate.", ["step"], ["next", "event", "branch", "commit"]),
         new("task_finish", "", "Set work status to completed, paused, waiting, failed, or cancelled.", ["status", "step"], ["next"]),
@@ -151,6 +153,8 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         if (!ToolAccess.AllowsProject(agent, project)) throw new UnauthorizedAccessException("Access to this project is not permitted.");
         switch (name)
         {
+            case "workspace_request_delete":
+                return await WorkspaceDeletion.RequestAsync(db, paths, run, args.String("workId")!, ct);
             case "project_create":
                 var created = await ProjectStore.CreateAsync(db, args.String("name")!, run, ct);
                 return new { created.Id, created.Name };

@@ -261,6 +261,8 @@ public sealed partial class Operations(IDbContextFactory<PlatformDb> dbs, Platfo
             var agent = await db.Agents.AsNoTracking().SingleAsync(x => x.Id == approval.AgentId, ct);
             if (approval.Kind == GitHubRepositoryApproval)
                 await ExecuteGitHubRepositoryAsync(db, approval, agent, ct);
+            else if (approval.Kind == WorkspaceDeletion.Kind)
+                approval.Result = await WorkspaceDeletion.ExecuteAsync(db, paths, approval, agent, ct);
             else
                 await ExecuteExistingOperationAsync(db, approval, agent, ct);
             approval.Status = "Completed";
