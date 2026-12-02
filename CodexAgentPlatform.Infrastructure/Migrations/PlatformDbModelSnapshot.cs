@@ -197,6 +197,9 @@ namespace CodexAgentPlatform.Infrastructure.Migrations
                     b.Property<string>("ProjectId")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("WorkspaceResourceId")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ResumesRunId")
                         .HasColumnType("TEXT");
 

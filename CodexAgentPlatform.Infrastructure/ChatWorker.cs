@@ -165,6 +165,7 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
         bool resumed = false;
         JsonElement lastUsage = default;
         Delegation? delegateRequest = null;
+        WorkspaceAttachment? attachment = null;
         var finished = false;
         WorkStatus status;
         string? failure = null;
@@ -176,7 +177,18 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
             var agent = normal ? PlatformChat.CreateAgent() : await db.Agents.AsNoTracking().SingleAsync(x => x.Id == run.AgentId, ct);
             if (!normal && !ToolAccess.AllowsProject(agent, run.ProjectId))
                 throw new UnauthorizedAccessException("Agent or project access has been disabled.");
-            var workspace = paths.Workspace(run.Workspace!);
+            string workspace;
+            if (run.WorkspaceResourceId is { } resourceId)
+            {
+                var target = await WorkspaceAttachment.ResolveAsync(db, paths, run, agent, resourceId, ct);
+                if (target.WorkspaceId != run.Workspace)
+                    throw new InvalidOperationException("The registered resource now points to a different workspace.");
+                workspace = target.Directory;
+            }
+            else
+            {
+                workspace = paths.Workspace(run.Workspace!);
+            }
             var canUseWorkspace = !normal && ToolAccess.Has(agent, "workspace");
             var workspaceReady = canUseWorkspace && (!OperatingSystem.IsWindows() ||
                 (await codex.CallAsync("windowsSandbox/readiness", null, ct)).String("status") == "ready");
@@ -251,14 +263,24 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
                         object? answer;
                         try
                         {
+                            if (tool == "workspace_attach" && !workspaceReady)
+                                throw new InvalidOperationException("The workspace sandbox is unavailable.");
                             answer = normal && tool != AgentTools.GrantToolName || voice && tool == "handoff_to_agent"
                                 ? await RequestHandoffAsync(db, tool, data.Get("arguments"), run, voice && !normal, ct)
                                 : await tools.RunAsync(tool, data.Get("arguments"), run, ct);
                             if (answer is Delegation delegated)
                             {
-                                if (delegateRequest is not null) throw new InvalidOperationException("A delegation has already been scheduled for this turn.");
+                                if (delegateRequest is not null || attachment is not null)
+                                    throw new InvalidOperationException("A session change has already been scheduled for this turn.");
                                 delegateRequest = delegated;
                                 answer = new { queued = delegated.AgentId };
+                            }
+                            else if (answer is WorkspaceAttachment requestedAttachment)
+                            {
+                                if (delegateRequest is not null || attachment is not null)
+                                    throw new InvalidOperationException("A session change has already been scheduled for this turn.");
+                                attachment = requestedAttachment;
+                                answer = new { attachment.WorkspaceId, attachment.Directory, attachment.SessionId, status = "queued" };
                             }
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -373,8 +395,9 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var allowHandoff = status == WorkStatus.Completed && !running.Pause && !stoppingToken.IsCancellationRequested;
             await FinishAsync(run, status, failure, Answer(text), lastUsage,
-                status == WorkStatus.Completed && !running.Pause && !stoppingToken.IsCancellationRequested ? delegateRequest : null, deadline.Token);
+                allowHandoff ? delegateRequest : null, allowHandoff ? attachment : null, deadline.Token);
             if (run.TurnId is not null)
                 log.LogInformation("Turn {TurnId} on thread {ThreadId}: resumed={Resumed}, historyChars={HistoryCharacters}, toolReplyChars={ToolCharacters}, usageReported={UsageReported}.",
                     run.TurnId, run.ThreadId, resumed, historyCharacters, toolCharacters, lastUsage.ValueKind == JsonValueKind.Object);
@@ -395,7 +418,8 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
         // The App Server accepts dynamic tools only at thread/start, not on resume.
         var toolset = AgentTools.Describe(agent, run.ProjectId is not null, voice).ToArray();
         var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(toolset)));
-        var workspaceKey = (workspaceReady ? run.Workspace : run.Workspace + ":chat") + ":" + fingerprint;
+        var workspaceKey = (workspaceReady && run.WorkspaceResourceId is not null ? workspace :
+            workspaceReady ? run.Workspace : run.Workspace + ":chat") + ":" + fingerprint;
         var stored = await db.Threads.SingleOrDefaultAsync(x => x.ConversationId == run.ConversationId &&
             x.AgentId == run.AgentId && x.Workspace == workspaceKey, ct);
         var normal = run.AgentId == PlatformChat.Id;
@@ -495,7 +519,7 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
     }
 
     private async Task FinishAsync(ChatRun run, WorkStatus status, string? error, string answer, JsonElement usage,
-        Delegation? delegation, CancellationToken ct)
+        Delegation? delegation, WorkspaceAttachment? attachment, CancellationToken ct)
     {
         await using var db = await dbs.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -505,6 +529,7 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
         {
             status = WorkStatus.WaitingForApproval;
             delegation = null;
+            attachment = null;
         }
         if (status == WorkStatus.Paused)
             await db.Approvals.Where(a => a.ContinuationRunId == run.Id && (a.Status == "Pending" || a.Status == "Approved"))
@@ -542,7 +567,24 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
             ? await ProjectRouting.CreatedProjectAsync(db, run.ConversationId, run.CreatedAtUtc, ct) : null;
         var implementNewProject = createdProject is not null && ProjectRouting.Intent(await db.Messages
             .Where(m => m.Id == run.UserMessageId && m.Role == "user").Select(m => m.Text).SingleOrDefaultAsync(ct) ?? "").Implement;
-        if (implementNewProject)
+        if (attachment is not null)
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(a => a.Id == run.AgentId, ct);
+            try
+            {
+                var target = await WorkspaceAttachment.ResolveAsync(db, paths, run, agent, attachment.ResourceId, ct);
+                if (target.WorkspaceId != attachment.WorkspaceId || target.Directory != attachment.Directory)
+                    throw new InvalidOperationException("The registered workspace changed before attachment.");
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or UnauthorizedAccessException or IOException)
+            {
+                msg.Text = $"{msg.Text}\n\nWorkspace attachment could not be completed. Check the resource and workspace availability.";
+                attachment = null;
+            }
+            if (attachment is not null)
+                await QueueHandoffAsync(db, run, agent, run.ProjectId, run.UserMessageId, run.DelegationDepth, false, ct, attachment);
+        }
+        else if (implementNewProject)
         {
             var agents = await db.Agents.AsNoTracking().Where(a => !a.Archived).ToListAsync(ct);
             if (ProjectRouting.Developer(agents, createdProject!) is { } developer)
@@ -595,10 +637,10 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
     }
 
     private static async Task<ChatRun> QueueHandoffAsync(PlatformDb db, ChatRun source, Agent target, string? projectId,
-        long messageId, int depth, bool needsAccess, CancellationToken ct)
+        long messageId, int depth, bool needsAccess, CancellationToken ct, WorkspaceAttachment? attachment = null)
     {
         var settings = await db.Preferences.AsNoTracking().SingleAsync(ct);
-        var workspace = await ChatStore.RecentWorkspaceAsync(db, source.ConversationId, target.Id, projectId, ct);
+        var workspace = attachment?.WorkspaceId ?? await ChatStore.RecentWorkspaceAsync(db, source.ConversationId, target.Id, projectId, ct);
         if (workspace is null && depth > 0 && projectId is not null && !needsAccess && ToolAccess.Has(target, "workspace"))
         {
             var projectAgents = await db.Agents.AsNoTracking().Where(a => !a.Archived).ToListAsync(ct);
@@ -610,15 +652,17 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
         db.Messages.Add(response);
         await db.SaveChangesAsync(ct);
         var next = new ChatRun { AgentId = target.Id, ConversationId = source.ConversationId, ProjectId = projectId,
-            Workspace = workspace ?? Guid.NewGuid().ToString("N"), DelegationDepth = depth,
+            Workspace = workspace ?? Guid.NewGuid().ToString("N"), WorkspaceResourceId = attachment?.ResourceId,
+            DelegationDepth = depth,
             Status = needsAccess ? WorkStatus.WaitingForApproval : WorkStatus.Pending,
             UserMessageId = messageId, OriginMessageId = source.OriginMessageId ?? source.UserMessageId,
             AssistantMessageId = response.Id,
             Model = target.Model ?? settings.Model, Effort = target.Effort ?? (target.Model is null ? settings.Effort : null) };
+        if (attachment is not null) next.Id = attachment.SessionId;
         db.Runs.Add(next);
         db.Events.Add(new Activity { ConversationId = source.ConversationId, AgentId = target.Id, ProjectId = projectId,
-            Kind = needsAccess ? "AgentHandoffWaiting" : "AgentHandoff",
-            Detail = needsAccess ? $"{target.Name} is waiting for project access." : $"{target.Name} took over the task." });
+            Kind = attachment is not null ? "WorkspaceAttached" : needsAccess ? "AgentHandoffWaiting" : "AgentHandoff",
+            Detail = attachment is not null ? $"Workspace {attachment.WorkspaceId} attached." : needsAccess ? $"{target.Name} is waiting for project access." : $"{target.Name} took over the task." });
         await db.SaveChangesAsync(ct);
         return next;
     }

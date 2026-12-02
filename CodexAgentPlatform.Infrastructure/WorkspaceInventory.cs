@@ -8,9 +8,13 @@ internal static class WorkspaceInventory
     private sealed record Link(string Workspace, string? ProjectId, string? WorkId, string ConversationId, bool InUse);
 
     internal sealed record Entry(string WorkspaceId, string[] ProjectIds, string[] WorkIds, bool InUse);
-    internal sealed record Inspection(Entry Workspace, long UserFileCount, long PlatformFileCount)
+    internal sealed record FileEntry(string Path, long? Bytes, bool Platform);
+    internal sealed record Inspection(Entry Workspace, long UserFileCount, long PlatformFileCount,
+        long UserBytes, long PlatformBytes, string[] ActiveSessionIds, FileEntry[] Files)
     {
         public bool IsEmpty => UserFileCount == 0;
+        public long TotalBytes => UserBytes + PlatformBytes;
+        public bool FilesTruncated => UserFileCount + PlatformFileCount > Files.Length;
     }
 
     internal static bool IsId(string? id) =>
@@ -19,7 +23,7 @@ internal static class WorkspaceInventory
     internal static async Task<object> ListAsync(PlatformDb db, PlatformPaths paths, Agent agent, int offset, CancellationToken ct)
     {
         PlatformPaths.CheckLinks(paths.Workspaces);
-        var links = (await LinksAsync(db, null, ct)).ToLookup(x => x.Workspace, StringComparer.Ordinal);
+        var links = (await LinksAsync(db, paths, null, ct)).ToLookup(x => x.Workspace, StringComparer.Ordinal);
         var page = Directory.EnumerateDirectories(paths.Workspaces)
             .Where(directory => IsId(Path.GetFileName(directory)) &&
                 !File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
@@ -32,11 +36,17 @@ internal static class WorkspaceInventory
         return new { items = page.Take(50).ToArray(), nextOffset = page.Length > 50 ? (int?)checked(offset + 50) : null };
     }
 
+    internal static async Task RequireVisibleAsync(PlatformDb db, PlatformPaths paths, Agent agent, string workspaceId, CancellationToken ct)
+    {
+        if (!IsVisible(agent, await LinksAsync(db, paths, workspaceId, ct)))
+            throw new UnauthorizedAccessException("This workspace is outside the agent's project scope.");
+    }
+
     internal static async Task<Inspection> InspectAsync(PlatformDb db, PlatformPaths paths, Agent agent,
         string workspaceId, CancellationToken ct)
     {
         if (!IsId(workspaceId)) throw new ArgumentException("Invalid managed workspace identifier.");
-        var links = await LinksAsync(db, workspaceId, ct);
+        var links = await LinksAsync(db, paths, workspaceId, ct);
         if (!IsVisible(agent, links))
             throw new UnauthorizedAccessException("This workspace is outside the agent's project scope.");
         var directory = ExistingDirectory(paths, workspaceId);
@@ -53,7 +63,7 @@ internal static class WorkspaceInventory
         var stagedPhotos = new HashSet<string>(StringComparer.Ordinal);
         if (Directory.Exists(photoRoot) && !File.GetAttributes(photoRoot).HasFlag(FileAttributes.ReparsePoint))
         {
-            var conversations = (await LinksAsync(db, workspace.WorkspaceId, ct))
+            var conversations = (await LinksAsync(db, null, workspace.WorkspaceId, ct))
                 .Select(x => x.ConversationId).Distinct().ToArray();
             var uploads = await (from photo in db.MessagePhotos.AsNoTracking()
                                  join message in db.Messages on photo.MessageId equals message.Id
@@ -63,7 +73,8 @@ internal static class WorkspaceInventory
                 stagedPhotos.Add(Path.Combine(photoRoot, photo.Id, ChatPhotos.StagedName(photo.Name, photo.ContentType)));
         }
 
-        long userFiles = 0, platformFiles = 0;
+        long userFiles = 0, platformFiles = 0, userBytes = 0, platformBytes = 0;
+        var files = new List<FileEntry>(20);
         var directories = new Stack<string>();
         directories.Push(directory);
         while (directories.TryPop(out var next))
@@ -73,17 +84,33 @@ internal static class WorkspaceInventory
             {
                 ct.ThrowIfCancellationRequested();
                 var attributes = item.Attributes;
-                if (attributes.HasFlag(FileAttributes.ReparsePoint))
-                    userFiles++;
-                else if (attributes.HasFlag(FileAttributes.Directory))
+                var link = attributes.HasFlag(FileAttributes.ReparsePoint);
+                if (!link && attributes.HasFlag(FileAttributes.Directory))
+                {
                     directories.Push(item.FullName);
-                else if (stagedPhotos.Contains(item.FullName))
+                    continue;
+                }
+
+                var bytes = !link && item is FileInfo file ? file.Length : (long?)null;
+                var platform = !link && stagedPhotos.Contains(item.FullName);
+                if (platform)
+                {
                     platformFiles++;
+                    platformBytes += bytes ?? 0;
+                }
                 else
+                {
                     userFiles++;
+                    userBytes += bytes ?? 0;
+                }
+                if (files.Count < 20)
+                    files.Add(new(Path.GetRelativePath(directory, item.FullName), bytes, platform));
             }
         }
-        return new(workspace, userFiles, platformFiles);
+        var active = ChatStore.Active.Append(WorkStatus.Paused).ToArray();
+        var activeSessions = await db.Runs.Where(r => r.Workspace == workspace.WorkspaceId && active.Contains(r.Status))
+            .OrderBy(r => r.Id).Select(r => r.Id).ToArrayAsync(ct);
+        return new(workspace, userFiles, platformFiles, userBytes, platformBytes, activeSessions, files.ToArray());
     }
 
     internal static string ExistingDirectory(PlatformPaths paths, string workspaceId)
@@ -104,7 +131,7 @@ internal static class WorkspaceInventory
             links.Select(x => x.WorkId).OfType<string>().Distinct().Order(StringComparer.Ordinal).ToArray(),
             links.Any(x => x.InUse));
 
-    private static async Task<List<Link>> LinksAsync(PlatformDb db, string? workspaceId, CancellationToken ct)
+    private static async Task<List<Link>> LinksAsync(PlatformDb db, PlatformPaths? paths, string? workspaceId, CancellationToken ct)
     {
         var work = db.Work.AsNoTracking().Where(w => workspaceId == null || w.Workspace == workspaceId);
         var runs = db.Runs.AsNoTracking().Where(r => r.Workspace != null && (workspaceId == null || r.Workspace == workspaceId));
@@ -121,6 +148,18 @@ internal static class WorkspaceInventory
             InUse = busyRuns.Contains(r.Status) || outstanding.Any(a => a.ConversationId == r.ConversationId)
         }).Distinct().ToListAsync(ct);
         workLinks.AddRange(runLinks.Select(r => new Link(r.Workspace, r.ProjectId, r.WorkId, r.ConversationId, r.InUse)));
+        if (paths is not null)
+        {
+            var resources = await db.Resources.AsNoTracking()
+                .Where(r => r.Kind == ResourceKind.LocalWorkspace && !r.IsGlobal && r.ProjectId != null)
+                .Select(r => new { r.ProjectId, r.Address }).ToListAsync(ct);
+            foreach (var resource in resources)
+            {
+                if (WorkspaceAttachment.TryResolveId(paths, resource.Address) is { } id &&
+                    (workspaceId is null || workspaceId == id))
+                    workLinks.Add(new(id, resource.ProjectId, null, "", false));
+            }
+        }
         return workLinks;
     }
 }

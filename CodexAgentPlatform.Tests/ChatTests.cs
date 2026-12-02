@@ -359,6 +359,52 @@ public sealed class ChatTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task RegisteredWorkspaceAttachmentStartsTheSameAgentInTheExistingDirectory()
+    {
+        await using var storage = await TestStorage.CreateAsync();
+        await using var db = storage.CreateDbContext();
+        var developer = await db.Agents.SingleAsync(a => a.Id == "developer");
+        var project = new Project { Name = "Video" };
+        developer.AllowedTools += $",workspace,{ToolAccess.ProjectResources},{ToolAccess.AttachWorkspace}";
+        developer.AllowedProjects = project.Id;
+        var workspaceId = Guid.NewGuid().ToString("N");
+        var directory = Path.Combine(storage.Paths.Workspace(workspaceId), "YoutubeShorts");
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, "video.mp4"), "video");
+        await File.WriteAllTextAsync(Path.Combine(directory, "render.py"), "script");
+        var resource = new Resource
+        {
+            ProjectId = project.Id, Kind = ResourceKind.LocalWorkspace, Name = "Video files", Address = directory
+        };
+        db.AddRange(project, resource);
+        await db.SaveChangesAsync();
+
+        var codex = new FakeCodex { WorkspaceReady = true };
+        var updates = new ChatUpdates();
+        var chats = new ChatStore(storage, updates);
+        using var worker = Worker(storage, codex, updates);
+        await worker.StartAsync(default);
+        try
+        {
+            codex.NextToolCalls.Enqueue(("workspace_attach", new { resourceId = resource.Id }));
+            var chat = await chats.SendAsync(null, "Open the registered video workspace.", developer.Id, project.Id, default);
+            await WaitAsync(async () => await db.Runs.CountAsync(r =>
+                r.ConversationId == chat && r.Status == WorkStatus.Completed) == 2);
+            var runs = await db.Runs.AsNoTracking().Where(r => r.ConversationId == chat)
+                .OrderBy(r => r.AssistantMessageId).ToListAsync();
+            Assert.NotEqual(workspaceId, runs[0].Workspace);
+            Assert.Equal(workspaceId, runs[1].Workspace);
+            Assert.Equal(developer.Id, runs[1].AgentId);
+            Assert.Equal(directory, codex.TurnRequests[^1].String("cwd"));
+            Assert.Equal("platform_work", codex.TurnRequests[^1].String("permissions"));
+            Assert.Equal(workspaceId, await ChatStore.RecentWorkspaceAsync(db, chat, developer.Id, project.Id, default));
+            Assert.True(File.Exists(Path.Combine(directory, "video.mp4")));
+            Assert.True(File.Exists(Path.Combine(directory, "render.py")));
+        }
+        finally { await worker.StopAsync(default); }
+    }
+
+    [Fact]
     public async Task ArchitectKeepsTheConversationAndDeveloperStartsTheSameRequestAfterApproval()
     {
         await using var storage = await TestStorage.CreateAsync();

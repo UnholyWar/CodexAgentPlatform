@@ -37,7 +37,7 @@ internal static class ApprovalContinuations
             db.Runs.Add(new ChatRun
             {
                 ConversationId = source.ConversationId, AgentId = source.AgentId, ProjectId = source.ProjectId,
-                Workspace = source.Workspace, WorkId = source.WorkId, DelegationDepth = source.DelegationDepth,
+                Workspace = source.Workspace, WorkspaceResourceId = source.WorkspaceResourceId, WorkId = source.WorkId, DelegationDepth = source.DelegationDepth,
                 UserMessageId = source.UserMessageId, OriginMessageId = source.OriginMessageId, AssistantMessageId = response.Id,
                 Model = source.Model, Effort = source.Effort, ResumesRunId = source.Id, Status = WorkStatus.Pending
             });

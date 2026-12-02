@@ -207,13 +207,16 @@ public sealed partial class ChatStore(IDbContextFactory<PlatformDb> dbs, ChatUpd
         db.Messages.Add(answer);
         await db.SaveChangesAsync(ct);
         ChatPhotos.Attach(db, user.Id, photos);
+        var recent = await RecentRunAsync(db, chat.Id, agent.Id, projectId, ct);
+        var workspace = candidate?.Workspace ?? recent?.Workspace ??
+            await RecentWorkspaceAsync(db, chat.Id, agent.Id, projectId, ct) ?? Guid.NewGuid().ToString("N");
         var run = new ChatRun
         {
             ConversationId = chat.Id, AgentId = agent.Id, UserMessageId = user.Id, AssistantMessageId = answer.Id,
             Model = agent.Model ?? settings.Model, Effort = agent.Effort ?? (agent.Model is null ? settings.Effort : null),
             Status = requiredGrant is null ? WorkStatus.Pending : WorkStatus.WaitingForApproval,
-            ProjectId = projectId, WorkId = candidate?.Id, Workspace = candidate?.Workspace ??
-                await RecentWorkspaceAsync(db, chat.Id, agent.Id, projectId, ct) ?? Guid.NewGuid().ToString("N")
+            ProjectId = projectId, WorkId = candidate?.Id, Workspace = workspace,
+            WorkspaceResourceId = recent is not null && recent.Workspace == workspace ? recent.WorkspaceResourceId : null
         };
         db.Runs.Add(run);
         if (handoff && requiredGrant is null)
@@ -599,13 +602,16 @@ public sealed partial class ChatStore(IDbContextFactory<PlatformDb> dbs, ChatUpd
 
     internal static async Task<string?> RecentWorkspaceAsync(PlatformDb db, string conversation, string agent, string? project, CancellationToken ct)
     {
-        var recent = await db.Runs.Where(x => x.ConversationId == conversation && x.AgentId == agent &&
-                x.ProjectId == project && x.Workspace != null)
-            .OrderByDescending(x => x.UserMessageId).Select(x => x.Workspace).FirstOrDefaultAsync(ct);
-        if (recent is not null || project is null) return recent;
+        var recent = await RecentRunAsync(db, conversation, agent, project, ct);
+        if (recent is not null || project is null) return recent?.Workspace;
         return await db.Work.Where(x => x.ConversationId == conversation && x.AgentId == agent && x.ProjectId == project)
             .OrderByDescending(x => x.UpdatedAtUtc).Select(x => x.Workspace).FirstOrDefaultAsync(ct);
     }
+
+    private static Task<ChatRun?> RecentRunAsync(PlatformDb db, string conversation, string agent, string? project,
+        CancellationToken ct) => db.Runs.AsNoTracking().Where(x => x.ConversationId == conversation &&
+            x.AgentId == agent && x.ProjectId == project && x.Workspace != null)
+        .OrderByDescending(x => x.UserMessageId).ThenByDescending(x => x.AssistantMessageId).FirstOrDefaultAsync(ct);
 
     private static bool RequestsContinuation(string input) =>
         input.Trim().TrimEnd('.', '!').ToLowerInvariant() is

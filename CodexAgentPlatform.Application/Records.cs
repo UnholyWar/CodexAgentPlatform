@@ -106,6 +106,7 @@ public sealed class ChatRun
     public string? WorkId { get; set; }
     public string? ProjectId { get; set; }
     public string? Workspace { get; set; }
+    public string? WorkspaceResourceId { get; set; }
     public int DelegationDepth { get; set; }
     public string? Model { get; set; }
     public string? Effort { get; set; }

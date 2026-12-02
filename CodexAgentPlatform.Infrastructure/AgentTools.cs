@@ -29,10 +29,13 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         new("conversation_request_finish", "memory", "On the owner's explicit request, ask for confirmation to finish this conversation or an authorized conversation by ID. Keeps its history and cancels outstanding work.", [], ["id"]),
         new("conversation_search", "memory", "Find past messages by keyword. Set scope to all to search your older authorized conversations. Filter dates with when, or from and until.", ["query"], ["scope", "when", "from", "until"]),
         new("task_begin", "", "Open or resume a durable work item. Set mode to new for a separate request, or resume for prior work.", ["title", "description"], ["mode"]),
+        new("workspace_attach", ToolAccess.AttachWorkspace,
+            "Attach a registered LocalWorkspace in the current project using its resource ID. If the current session uses another workspace, returns the new queued session ID and directory. Use the directory only from that session, after this turn ends.",
+            ["resourceId"], []),
         new("workspace_list", ToolAccess.ListWorkspaces,
             "List existing managed workspaces, including unlinked workspaces and workspaces in accessible projects. Returns workspaceId, project and work IDs, and whether the workspace is in use. Pass nextOffset as offset to continue.", [], ["offset"]),
         new("workspace_inspect", ToolAccess.InspectWorkspaces,
-            "Supply workspaceId to check whether a managed workspace is empty using filesystem metadata. Returns user and platform file counts. Alternatively supply approvalId to read the status of a deletion requested by this agent in this conversation.", [], ["workspaceId", "approvalId"]),
+            "Supply workspaceId to inspect managed workspace file metadata, counts, sizes, whether it is empty, and active sessions. Alternatively supply approvalId to read the status of a deletion requested by this agent in this conversation.", [], ["workspaceId", "approvalId"]),
         new("workspace_request_delete", ToolAccess.DeleteWorkspaces,
             "On the owner's explicit request, ask for manual approval to delete an empty, idle managed workspace by workspaceId. For the legacy cleanup of a finished work item in the current project, supply workId instead. Chat and work history are retained. Pass the returned approval ID to workspace_inspect to check the outcome.", [], ["workspaceId", "workId"]),
         new("task_get_current", "", "Read structured context about the current work.", [], []),
@@ -104,6 +107,8 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
 
     private static bool HasToolPermission(Agent agent, Tool tool) => tool.Permission switch
     {
+        ToolAccess.AttachWorkspace => ToolAccess.Has(agent, tool.Permission) &&
+            ToolAccess.Has(agent, "workspace") && ToolAccess.Has(agent, ToolAccess.ProjectResources),
         ToolAccess.ProjectResources => ToolAccess.HasResourcePermission(agent),
         ToolAccess.CreateGitHubRepositories => ToolAccess.Has(agent, tool.Permission) && ToolAccess.Has(agent, ToolAccess.GlobalResources),
         "" => true,
@@ -157,6 +162,13 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         if (!ToolAccess.AllowsProject(agent, project)) throw new UnauthorizedAccessException("Access to this project is not permitted.");
         switch (name)
         {
+            case "workspace_attach":
+                var resourceId = args.String("resourceId")!;
+                var (targetId, directory) = await WorkspaceAttachment.ResolveAsync(db, paths, run, agent, resourceId, ct);
+                return run.Workspace == targetId && (run.WorkspaceResourceId == resourceId ||
+                    (run.WorkspaceResourceId is null && directory == Path.Combine(paths.Workspaces, targetId)))
+                    ? new { workspaceId = targetId, directory, sessionId = run.Id, status = "attached" }
+                    : new WorkspaceAttachment(resourceId, targetId, directory, Guid.NewGuid().ToString("N"));
             case "workspace_list":
                 return await WorkspaceInventory.ListAsync(db, paths, agent, OutputOffset(args), ct);
             case "workspace_inspect":
