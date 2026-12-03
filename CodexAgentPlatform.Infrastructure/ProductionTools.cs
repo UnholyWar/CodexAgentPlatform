@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using CodexAgentPlatform.Application;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace CodexAgentPlatform.Infrastructure;
 
@@ -115,6 +116,7 @@ public sealed partial class Operations
 
     internal async Task<object> InstallNpmAsync(PlatformDb db, ChatRun run, Agent agent, string? relative, CancellationToken ct)
     {
+        using var scope = logger?.BeginScope("npm_install run {RunId} workspace {Workspace}", run.Id, run.Workspace);
         if (!OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("Package installation requires the Linux Bubblewrap runner.");
         var workspace = await ActiveProductionWorkspaceAsync(db, run, agent, ct);
@@ -162,6 +164,10 @@ public sealed partial class Operations
             try { await PublishNodeModulesAsync(directory, installed, token); }
             finally { NpmPublication.Release(); }
             return new { directory, downloaded = packages.Length, lifecycleScripts = "disabled" };
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("npm_install timed out during registry download, installation or publication.", ex);
         }
         finally
         {
@@ -218,7 +224,7 @@ public sealed partial class Operations
         return Convert.TryFromBase64Chars(integrity.AsSpan(7), digest, out var length) && length == 64;
     }
 
-    private static async Task PublishNodeModulesAsync(string directory, string installed, CancellationToken ct)
+    internal async Task PublishNodeModulesAsync(string directory, string installed, CancellationToken ct)
     {
         PlatformPaths.CheckLinks(directory);
         var publication = Directory.CreateDirectory(Path.Combine(directory, ".platform-npm-" + Guid.NewGuid().ToString("N"))).FullName;
@@ -227,12 +233,21 @@ public sealed partial class Operations
         var restorePending = false;
         try
         {
-            var copy = new ProcessStartInfo("/usr/bin/cp") { UseShellExecute = false, RedirectStandardError = true };
+            var copy = new ProcessStartInfo("/usr/bin/cp")
+            {
+                WorkingDirectory = directory,
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true
+            };
             foreach (var argument in new[] { "-a", "--", installed, publication })
                 copy.ArgumentList.Add(argument);
             await RunProductionProcessAsync(copy, "Copying node_modules", ct);
             ct.ThrowIfCancellationRequested();
-            PlatformPaths.CheckLinks(target);
+            PlatformPaths.CheckLinks(directory);
+            // A fresh install has no target. Check the leaf for dangling links as well.
+            if (new DirectoryInfo(target).LinkTarget is not null)
+                throw new IOException("Symbolic links are not allowed at the node_modules target.");
             if (Directory.Exists(target))
             {
                 Directory.Move(target, previous);
@@ -273,10 +288,11 @@ public sealed partial class Operations
         main().catch(error => { console.error(error.code || error.message); process.exitCode = 1; });
         """;
 
-    private static async Task RunNpmSandboxAsync(string stage, CancellationToken ct)
+    private async Task RunNpmSandboxAsync(string stage, CancellationToken ct)
     {
         var start = new ProcessStartInfo("/usr/bin/bwrap")
         {
+            WorkingDirectory = stage,
             UseShellExecute = false,
             RedirectStandardError = true,
             RedirectStandardOutput = true
@@ -295,10 +311,20 @@ public sealed partial class Operations
         await RunProductionProcessAsync(start, "npm sandbox", ct);
     }
 
-    private static async Task RunProductionProcessAsync(ProcessStartInfo start, string operation, CancellationToken ct)
+    private async Task RunProductionProcessAsync(ProcessStartInfo start, string operation, CancellationToken ct)
     {
-        using var process = Process.Start(start) ?? throw new IOException($"Could not start {operation}.");
-        var stdout = start.RedirectStandardOutput ? process.StandardOutput.ReadToEndAsync() : Task.FromResult("");
+        using var process = new Process { StartInfo = start };
+        try
+        {
+            if (!process.Start()) throw new IOException($"Could not start {operation}.");
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "{Operation} could not start {Executable} in {Directory} as {User}",
+                operation, start.FileName, start.WorkingDirectory, Environment.UserName);
+            throw;
+        }
+        var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         try
         {
@@ -308,11 +334,21 @@ public sealed partial class Operations
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync();
+            await LogFailureAsync();
             throw;
         }
-        await stdout;
-        var error = await stderr;
+        await Task.WhenAll(stdout, stderr);
         if (process.ExitCode != 0)
-            throw new InvalidOperationException(operation + " failed: " + TextLimits.Clip(error, 1800));
+        {
+            await LogFailureAsync();
+            throw new InvalidOperationException($"{operation} failed (exit {process.ExitCode}): " + TextLimits.Clip(await stderr, 1800));
+        }
+
+        async Task LogFailureAsync()
+        {
+            logger?.LogError("{Operation} ({Executable}) in {Directory} as {User} exited {ExitCode}. stdout={Stdout} stderr={Stderr}",
+                operation, start.FileName, start.WorkingDirectory, Environment.UserName, process.ExitCode,
+                TextLimits.Clip(await stdout, 8192), TextLimits.Clip(await stderr, 8192));
+        }
     }
 }

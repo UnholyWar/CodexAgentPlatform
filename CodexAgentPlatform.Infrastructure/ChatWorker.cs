@@ -286,8 +286,12 @@ public sealed class ChatWorker(IDbContextFactory<PlatformDb> dbs, ICodexConnecti
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
                             success = false;
+                            if (tool == "npm_install")
+                                log.LogError(ex, "npm_install failed for run {RunId} in workspace {Workspace}", run.Id, run.Workspace);
                             answer = new { error = ex is InvalidOperationException or ArgumentException or UnauthorizedAccessException
-                                ? TextLimits.Clip(ex.Message, 500) : "The tool operation failed." };
+                                ? TextLimits.Clip(ex.Message, 500) : tool == "npm_install"
+                                    ? $"npm_install failed ({ex.GetType().Name}). See server logs for run {run.Id}."
+                                    : "The tool operation failed." };
                         }
                         if (answer is ApprovalReply requested && tool != AgentTools.GrantToolName && tool is not ("conversation_request_finish" or "workspace_request_delete"))
                             await ApprovalContinuations.AttachAsync(db, requested.Id, run, ct);

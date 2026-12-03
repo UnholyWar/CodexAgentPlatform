@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodexAgentPlatform.Application;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Renci.SshNet;
 using Activity = CodexAgentPlatform.Application.Activity;
 
@@ -14,7 +15,7 @@ public sealed record OperationTarget(string ResourceId, string Operation, string
     string? Branch = null, string? Commit = null, string? ResourceBinding = null, string? Image = null, string? WorkId = null);
 
 public sealed partial class Operations(IDbContextFactory<PlatformDb> dbs, PlatformPaths paths, Vault vault,
-    IHttpClientFactory? httpClients = null, ChatUpdates? updates = null)
+    IHttpClientFactory? httpClients = null, ChatUpdates? updates = null, ILogger<Operations>? logger = null)
 {
     public const string AutomaticDecision = "owner:auto";
 
