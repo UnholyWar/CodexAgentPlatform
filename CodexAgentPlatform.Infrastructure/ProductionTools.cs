@@ -289,7 +289,7 @@ public sealed partial class Operations
             "--dev", "/dev", "--tmpfs", "/tmp", "--bind", stage, "/job",
             "--chdir", "/job", "--setenv", "PATH", "/usr/local/bin:/usr/bin", "--setenv", "HOME", "/tmp",
             "/usr/bin/sh", "-ec",
-            "node prepare.cjs && npm ci --offline --ignore-scripts --no-audit --no-fund --userconfig /dev/null --globalconfig /dev/null --cache /job/cache"
+            "node prepare.cjs && npm ci --offline --ignore-scripts --no-audit --no-fund --userconfig /tmp/user.npmrc --globalconfig /tmp/global.npmrc --cache /job/cache"
         })
             start.ArgumentList.Add(argument);
         await RunProductionProcessAsync(start, "npm sandbox", ct);
