@@ -41,7 +41,7 @@ public static class AgentPermissionGrants
         string key, label;
         if (kind == "tool")
         {
-            var match = ToolAccess.Permissions.FirstOrDefault(p => p.Key.Equals(permission, StringComparison.OrdinalIgnoreCase)
+            var match = ToolAccess.GrantablePermissions.FirstOrDefault(p => p.Key.Equals(permission, StringComparison.OrdinalIgnoreCase)
                 || p.Value.Equals(permission, StringComparison.OrdinalIgnoreCase));
             if (match.Key is null) throw new ArgumentException("Unknown tool permission. Use its key or its name from Tool permissions.");
             (key, label) = (match.Key, match.Value);
