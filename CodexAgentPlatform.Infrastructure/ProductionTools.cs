@@ -215,7 +215,7 @@ public sealed partial class Operations
     {
         if (!integrity.StartsWith("sha512-", StringComparison.Ordinal) || integrity.Length != 95) return false;
         Span<byte> digest = stackalloc byte[64];
-        return Convert.TryFromBase64String(integrity.AsSpan(7), digest, out var length) && length == 64;
+        return Convert.TryFromBase64Chars(integrity.AsSpan(7), digest, out var length) && length == 64;
     }
 
     private static async Task PublishNodeModulesAsync(string directory, string installed, CancellationToken ct)
