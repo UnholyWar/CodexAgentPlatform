@@ -14,7 +14,7 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
     private static readonly Tool GrantRequest = new(GrantToolName, "",
         "On the owner's explicit request, propose one additional permission for an agent (exact name or ID). " +
         "For kind 'project', permission is the exact project name or ID. For kind 'tool', use one of " +
-        string.Join(", ", ToolAccess.Permissions.Keys) + ". The owner reviews the proposal in chat.",
+        string.Join(", ", ToolAccess.GrantablePermissions.Select(permission => permission.Key)) + ". The owner reviews the proposal in chat.",
         ["agent", "kind", "permission"], []);
     private static readonly Tool[] Registry =
     [
@@ -29,6 +29,10 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         new("conversation_request_finish", "memory", "On the owner's explicit request, ask for confirmation to finish this conversation or an authorized conversation by ID. Keeps its history and cancels outstanding work.", [], ["id"]),
         new("conversation_search", "memory", "Find past messages by keyword. Set scope to all to search your older authorized conversations. Filter dates with when, or from and until.", ["query"], ["scope", "when", "from", "until"]),
         new("task_begin", "", "Open or resume a durable work item. Set mode to new for a separate request, or resume for prior work.", ["title", "description"], ["mode"]),
+        new("npm_install", ToolAccess.Packages,
+            "Install locked public npm packages in the active project workspace. Accepts an optional workspace-relative directory. Runs npm ci offline with lifecycle scripts disabled.", [], ["directory"]),
+        new("audio_synthesize", ToolAccess.GenerateMedia,
+            "Convert text to an MP3 using a project API connection. Use the resource ID and a voice ID supported by its provider. Currently supports https://api.elevenlabs.io. Writes a new file under output/ in the active workspace.", ["id", "voiceId", "text"], []),
         new("workspace_attach", ToolAccess.AttachWorkspace,
             "Attach a registered LocalWorkspace in the current project using its resource ID. If the current session uses another workspace, returns the new queued session ID and directory. Use the directory only from that session, after this turn ends.",
             ["resourceId"], []),
@@ -107,6 +111,9 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
 
     private static bool HasToolPermission(Agent agent, Tool tool) => tool.Permission switch
     {
+        ToolAccess.ListWorkspaces or ToolAccess.InspectWorkspaces =>
+            ToolAccess.Has(agent, ToolAccess.WorkspaceInventory) || ToolAccess.Has(agent, tool.Permission),
+        ToolAccess.Packages or ToolAccess.GenerateMedia => ToolAccess.Has(agent, "workspace") && ToolAccess.Has(agent, tool.Permission),
         ToolAccess.AttachWorkspace => ToolAccess.Has(agent, tool.Permission) &&
             ToolAccess.Has(agent, "workspace") && ToolAccess.Has(agent, ToolAccess.ProjectResources),
         ToolAccess.ProjectResources => ToolAccess.HasResourcePermission(agent),
@@ -162,6 +169,10 @@ public sealed class AgentTools(IDbContextFactory<PlatformDb> dbs, MemoryStore me
         if (!ToolAccess.AllowsProject(agent, project)) throw new UnauthorizedAccessException("Access to this project is not permitted.");
         switch (name)
         {
+            case "npm_install":
+                return await operations.InstallNpmAsync(db, run, agent, args.String("directory"), ct);
+            case "audio_synthesize":
+                return await operations.SynthesizeAudioAsync(db, run, agent, args, ct);
             case "workspace_attach":
                 var resourceId = args.String("resourceId")!;
                 var (targetId, directory) = await WorkspaceAttachment.ResolveAsync(db, paths, run, agent, resourceId, ct);
