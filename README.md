@@ -206,6 +206,14 @@ Uygulama Git erişim belirteçlerini ve SSH özel anahtarlarını şifreleyerek 
 
 Depodaki [Docker Compose dosyası](docker-compose.yml), TLS’i uygulamanın karşıladığı alternatif loopback kurulumudur. Bu seçenekte PFX, sertifika parolası ve Vault anahtarı gerekir.
 
+## AWS teşhis bağlantısı
+
+1. AWS’de proje için bir IAM rolü tanımlayın. Rolün güven politikası Vault’a kaydedeceğiniz kaynak kimliğin `sts:AssumeRole` çağrısına izin vermeli. Kaynak kimliği yalnızca bu rolü üstlenecek şekilde sınırlandırın. Mümkünse süreli kaynak kimlik bilgisi kullanın. [AWS IAM önerileri](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html)
+2. Hedef role ihtiyaç duyulan okuma işlemlerini verin. Envanter için `cloudformation:ListStacks`, dağıtım olayları için `cloudformation:DescribeStackEvents`, uygulama logları için `logs:FilterLogEvents` kullanılır. Rolü izinli bölgeler, stack ve log grupları ile sınırlayın. Stack listeleme izni ilgili bölgenin stack listesini açar.
+3. **Resources → Add resource → AWS connection** ile projeyi seçin ve hedef IAM rolünün ARN’ini girin. **AWS source credential JSON** alanında kaynak kimliğin `accessKeyId` ve `secretAccessKey` alanlarını kaydedin. Geçici kaynak kimliği kullanıyorsanız `sessionToken`, rolün güven politikası gerektiriyorsa `externalId` ekleyin. Bu alan Vault yapılandırması gerektirir.
+4. **Agents → Tool permissions** altında **Read AWS infrastructure and logs** yetkisini açın. Ajana ilgili proje erişimini verin. Kaynağı araçlarla listeleyebilmesi için **Project resources** yetkisi de gerekir.
+5. İlk kontrol için ajana kaynak kimliği ve bölgeyle `aws_get_identity` çağırmasını söyleyin. CloudFormation ve CloudWatch araçları da aynı bağlantıyı kullanır. Politika kapsamı içinde dönen log mesajları sohbet işleme akışına girer.
+
 ## Yerel geliştirme
 
 Depo kökünden çalıştırın. Visual Studio’da `CodexAgentPlatform.slnx` dosyasını ve `https` profilini seçebilirsiniz.

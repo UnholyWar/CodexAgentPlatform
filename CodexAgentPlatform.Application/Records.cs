@@ -9,7 +9,7 @@ public enum WorkStatus
 public enum ResourceKind
 {
     GitRepository, SshServer, ApiConnection, LocalWorkspace,
-    Environment, DeploymentTarget, ExternalService
+    Environment, DeploymentTarget, ExternalService, AwsConnection
 }
 
 public sealed class Agent

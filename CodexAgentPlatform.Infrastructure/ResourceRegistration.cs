@@ -138,6 +138,8 @@ public static partial class ResourceRegistration
 
     private static async Task ValidateTargetAsync(PlatformDb db, Agent agent, Resource item, string? sshServerId, CancellationToken ct)
     {
+        if (item.Kind == ResourceKind.AwsConnection)
+            throw new UnauthorizedAccessException("An owner must configure AWS connections in Resources.");
         if (item.Kind == ResourceKind.GitRepository) _ = Operations.GitAddress(item);
         if (item.Kind == ResourceKind.SshServer)
         {

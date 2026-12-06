@@ -28,7 +28,7 @@
                 <label>Type <select @bind="selected.Kind" @bind:after="SourceTypeChanged" disabled="@busy">@foreach (var kind in Enum.GetValues<ResourceKind>()) { <option value="@kind">@KindLabel(kind)</option> }</select></label>
                 <fieldset class="scope-picker" disabled="@busy"><legend>Scope</legend>
                     <label><input name="resource-scope" type="radio" checked="@(!selected.IsGlobal)" @onchange="() => SetScope(false)" /><Icon Name="folder" /> Project-specific</label>
-                    <label><input name="resource-scope" type="radio" checked="@selected.IsGlobal" @onchange="() => SetScope(true)" /><Icon Name="star" /> Global</label>
+                    <label><input name="resource-scope" type="radio" disabled="@(selected.Kind == ResourceKind.AwsConnection)" checked="@selected.IsGlobal" @onchange="() => SetScope(true)" /><Icon Name="star" /> Global</label>
                 </fieldset>
                 @if (!selected.IsGlobal)
                 {
@@ -39,7 +39,7 @@
                     </select>
                 </label>
                 }
-                <label>@(selected.Kind switch { ResourceKind.SshServer => "Hostname or IP", ResourceKind.GitRepository => "HTTPS repository URL", ResourceKind.DeploymentTarget => "Docker Swarm service name", _ => "Address" })
+                <label>@(selected.Kind switch { ResourceKind.SshServer => "Hostname or IP", ResourceKind.GitRepository => "HTTPS repository URL", ResourceKind.DeploymentTarget => "Docker Swarm service name", ResourceKind.AwsConnection => "AWS IAM role ARN", _ => "Address" })
                     <input @bind="selected.Address" maxlength="1024" required disabled="@busy" /></label>
                 @if (selected.Kind == ResourceKind.GitRepository)
                 {
@@ -102,7 +102,7 @@
                 }
                 @if (selected.ConnectionSourceId is null && selected.Kind is not (ResourceKind.DeploymentTarget or ResourceKind.GitRepository or ResourceKind.SshServer) && Vault.Configured)
                 {
-                    <label>New vault secret
+                    <label>@(selected.Kind == ResourceKind.AwsConnection ? "AWS source credential JSON" : "New vault secret")
                         <textarea @bind="credential" rows="3" autocomplete="off" maxlength="65536" disabled="@busy"></textarea>
                     </label>
                 }
@@ -116,6 +116,10 @@
                     {
                         <small class="muted">Leave this field blank to keep the saved credential when the connection details are unchanged.</small>
                     }
+                }
+                @if (selected.Kind == ResourceKind.AwsConnection)
+                {
+                    <small class="muted">Select a project and enter credentials permitted to assume this IAM role. JSON fields are accessKeyId, secretAccessKey, optional sessionToken and optional externalId.</small>
                 }
                 <label class="check"><input type="checkbox" @bind="selected.Production" disabled="@busy" /> Production resource</label>
                 @if (error is not null) { <p class="notice error" role="alert">@error</p> }
@@ -150,7 +154,8 @@
     {
         ResourceKind.GitRepository => "Git repository", ResourceKind.SshServer => "SSH server",
         ResourceKind.DeploymentTarget => "Deployment target", ResourceKind.LocalWorkspace => "Local workspace",
-        ResourceKind.Environment => "Environment", ResourceKind.ApiConnection => "API connection", _ => "External service"
+        ResourceKind.Environment => "Environment", ResourceKind.ApiConnection => "API connection",
+        ResourceKind.AwsConnection => "AWS connection", _ => "External service"
     };
 
     private static string ResourceIcon(ResourceKind kind) => kind switch
@@ -244,6 +249,7 @@
         if (selected is { } item)
         {
             item.ConnectionSourceId = null;
+            if (item.Kind == ResourceKind.AwsConnection) item.IsGlobal = false;
             item.Username = item.Kind == ResourceKind.SshServer ? "root" : null;
         }
     }
@@ -351,6 +357,8 @@
             if (existing is { Kind: ResourceKind.SshServer } && (existing.Kind != item.Kind || existing.ProjectId != item.ProjectId || existing.IsGlobal != item.IsGlobal) &&
                 await HasDeploymentTargetsAsync(db, item.Id))
                 throw new InvalidOperationException("Update linked deployment targets before changing the resource type or project.");
+            if (item.Kind == ResourceKind.AwsConnection)
+                Operations.ValidateAwsConnection(item);
             if (item.Kind == ResourceKind.GitRepository) _ = Operations.GitAddress(item);
             if (item.Kind == ResourceKind.DeploymentTarget)
             {
@@ -396,12 +404,16 @@
                     throw new ArgumentException("The Git access token must be a single line.");
                 if (item.Kind == ResourceKind.SshServer)
                     Operations.ValidateSshPrivateKey(secret);
+                if (item.Kind == ResourceKind.AwsConnection)
+                    Operations.ValidateAwsSourceCredential(secret);
                 vaultId = await Vault.StoreAsync(secret, default);
             }
             else if (vaultId is null && (item.Kind == ResourceKind.SshServer || (item.Kind == ResourceKind.GitRepository && gitUsesToken)))
                 throw new ArgumentException(item.Kind == ResourceKind.SshServer
                     ? "Enter the SSH private key to save the connection."
                     : "Enter a Git access token for the private repository.");
+            if (item.Kind == ResourceKind.AwsConnection && vaultId is null)
+                throw new ArgumentException("Enter AWS source credentials to save the connection.");
             item.VaultId = vaultId;
             if (string.IsNullOrEmpty(item.ConnectionSourceId)) item.ConnectionSourceId = null;
             if (existing is null) db.Resources.Add(item); else db.Entry(existing).CurrentValues.SetValues(item);

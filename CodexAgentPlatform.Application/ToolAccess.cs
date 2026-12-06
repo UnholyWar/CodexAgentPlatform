@@ -7,6 +7,7 @@ public static class ToolAccess
     public const string InspectWorkspaces = "workspace.inspect";
     public const string WorkspaceInventory = "workspace.inventory";
     public const string Packages = "packages";
+    public const string AwsRead = "aws.read";
     public const string GenerateMedia = "media.generate";
     public const string DeleteWorkspaces = "workspace.delete";
     public const string CreateProjects = "projects.create";
@@ -18,7 +19,7 @@ public static class ToolAccess
     public static IReadOnlyDictionary<string, string> Permissions { get; } = new Dictionary<string, string>
     {
         ["memory"] = "Memory", [ProjectResources] = "Project resources", [GlobalResources] = "Global resources",
-        [CreateResources] = "Create resources", [CreateGitHubRepositories] = "Create GitHub repositories",
+        [CreateResources] = "Create resources", [AwsRead] = "Read AWS infrastructure and logs", [CreateGitHubRepositories] = "Create GitHub repositories",
         [WorkspaceInventory] = "List and inspect workspaces", [Packages] = "Install project packages", [GenerateMedia] = "Media generation",
         ["workspace"] = "Workspace and terminal", [AttachWorkspace] = "Attach registered workspaces", [ListWorkspaces] = "List managed workspaces",
         [InspectWorkspaces] = "Inspect workspace file metadata", [DeleteWorkspaces] = "Delete managed workspaces",

@@ -9,6 +9,9 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../CodexAgentPlatform.Application/CodexAgentPlatform.Application.csproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.0" />
+    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.2" />
+    <PackageReference Include="AWSSDK.CloudFormation" Version="4.1.4.1" />
+    <PackageReference Include="AWSSDK.CloudWatchLogs" Version="4.0.0" />
     <PackageReference Include="SSH.NET" Version="2024.2.0" />
   </ItemGroup>
 </Project>
