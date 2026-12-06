@@ -162,7 +162,9 @@ public sealed partial class MemoryStore(IDbContextFactory<PlatformDb> dbs, Platf
         return terms.Length == 0 ? null : string.Join(" AND ", terms);
     }
 
-    private string RevisionPath(string name)
+    private string RevisionPath(string name) => RevisionPath(paths, name);
+
+    internal static string RevisionPath(PlatformPaths paths, string name)
     {
         if (!RevisionName().IsMatch(name))
             throw new IOException("Invalid Markdown storage path.");

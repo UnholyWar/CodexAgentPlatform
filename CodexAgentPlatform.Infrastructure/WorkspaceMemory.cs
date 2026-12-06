@@ -7,14 +7,19 @@ public static class WorkspaceMemory
 {
     public static async Task WriteAgentAsync(PlatformPaths paths, Agent agent, CancellationToken ct)
     {
-        if (agent.Id is not ("architect" or "developer" or "qa" or "devops") &&
-            !Guid.TryParseExact(agent.Id, "N", out _))
-            throw new ArgumentException("Invalid agent identity.");
-        var directory = Path.Combine(paths.Data, "memory", "agents", agent.Id);
+        var directory = AgentDirectory(paths, agent.Id);
         Directory.CreateDirectory(directory);
         PlatformPaths.CheckLinks(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, "identity.md"),
             $"# {agent.Name}\n\n{agent.Title}\n\n{agent.Instructions}", ct);
+    }
+
+    internal static string AgentDirectory(PlatformPaths paths, string agentId)
+    {
+        if (agentId is not ("architect" or "developer" or "qa" or "devops") &&
+            !Guid.TryParseExact(agentId, "N", out _))
+            throw new ArgumentException("Invalid agent identity.");
+        return Path.Combine(paths.Data, "memory", "agents", agentId);
     }
 
     public static async Task WriteWorkAsync(PlatformPaths paths, WorkItem work, CancellationToken ct)

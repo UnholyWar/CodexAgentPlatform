@@ -74,10 +74,28 @@
                 }
                 <label class="check"><input type="checkbox" @bind="edit.Archived" /> Archive</label>
                 @if (error is not null) { <p class="notice error" role="alert">@error</p> }
-                <div class="actions">
-                    <button class="primary" type="submit" disabled="@busy">Save</button>
-                    <button class="button" type="button" disabled="@busy" @onclick="CancelEdit">Cancel</button>
-                </div>
+                @if (confirmDelete)
+                {
+                    <div class="notice error fields" role="group" aria-label="Confirm agent deletion">
+                        <strong>Permanently delete this agent?</strong>
+                        <p>This removes its identity, private memory and saved conversation context. Project notes, chat history and workspaces are kept.</p>
+                        <div class="actions">
+                            <button class="button" type="button" disabled="@busy" @onclick="() => confirmDelete = false">Cancel deletion</button>
+                            <button class="button danger" type="button" disabled="@busy" @onclick="DeleteAsync">Delete agent</button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="actions">
+                        <button class="primary" type="submit" disabled="@busy">Save</button>
+                        <button class="button" type="button" disabled="@busy" @onclick="CancelEdit">Cancel</button>
+                        @if (!isNew)
+                        {
+                            <button class="button danger" type="button" disabled="@busy" @onclick="ConfirmDelete">Delete</button>
+                        }
+                    </div>
+                }
             </form>
         }
     </div>
@@ -90,7 +108,7 @@
     private List<CodexModel> models = [];
     private string[] voices = [];
     private Agent? edit;
-    private bool isNew, busy, loadingVoices, focusOnRender, focusAddOnRender;
+    private bool isNew, busy, confirmDelete, loadingVoices, focusOnRender, focusAddOnRender;
     private string? error, modelError, voiceError, notice;
     private ElementReference editorHeading, addButton;
     private HashSet<string> allowedTools = [], allowedProjects = [];
@@ -121,6 +139,7 @@
     private async Task NewAgent()
     {
         if (busy) return;
+        confirmDelete = false;
         edit = new();
         isNew = true;
         error = modelError = notice = null;
@@ -133,6 +152,7 @@
     private void CancelEdit()
     {
         if (busy) return;
+        confirmDelete = false;
         edit = null;
         error = modelError = null;
         focusAddOnRender = true;
@@ -154,6 +174,7 @@
                 return;
             }
             projects = await db.Projects.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
+            confirmDelete = false;
             edit = agent;
             isNew = false;
             allowedTools = ToolAccess.Split(agent.AllowedTools).ToHashSet();
@@ -189,9 +210,38 @@
         catch (Exception ex) { modelError = ex is CodexRpcException ? ex.Message : "Could not retrieve the Codex model list."; }
         finally { busy = false; }
     }
+    private void ConfirmDelete()
+    {
+        if (busy || isNew || edit is null) return;
+        error = notice = null;
+        confirmDelete = true;
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (busy || !confirmDelete || isNew || edit is not { } draft) return;
+        busy = true;
+        error = null;
+        try
+        {
+            await using var db = await Dbs.CreateDbContextAsync();
+            var filesDeleted = await AgentDeletion.DeleteAsync(db, Paths, draft.Id, default);
+            agents.RemoveAll(agent => agent.Id == draft.Id);
+            stats.Remove(draft.Id);
+            edit = null;
+            confirmDelete = false;
+            focusAddOnRender = true;
+            notice = filesDeleted ? "Agent deleted." : "Agent deleted. Some context files could not be removed from storage.";
+        }
+        catch (InvalidOperationException ex) { error = ex.Message; }
+        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or IOException or UnauthorizedAccessException)
+        { error = "Could not delete the agent and its context."; }
+        finally { busy = false; }
+    }
+
     private async Task SaveAsync()
     {
-        if (busy || edit is not { } draft) return;
+        if (busy || confirmDelete || edit is not { } draft) return;
         busy = true;
         error = null;
         try
