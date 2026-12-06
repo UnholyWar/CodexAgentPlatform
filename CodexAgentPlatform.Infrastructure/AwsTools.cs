@@ -11,6 +11,7 @@ using Amazon.SecurityToken;
 using Amazon.SecurityToken.Model;
 using CodexAgentPlatform.Application;
 using Microsoft.EntityFrameworkCore;
+using InvalidOperationException = System.InvalidOperationException;
 
 namespace CodexAgentPlatform.Infrastructure;
 
